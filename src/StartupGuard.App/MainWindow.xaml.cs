@@ -327,6 +327,8 @@ public partial class MainWindow : FluentWindow
     private string _currentLogsSearchTerm = string.Empty;
     private bool _isInitialized = false;
     private volatile bool _initialLoadCompleted = false;
+    private bool _startupViewDirty = true;
+    private bool _contextMenuViewDirty = true;
 
     private FileSystemWatcher? _sharedDataWatcher;
     private CancellationTokenSource? _debounceRefreshCts;
@@ -405,6 +407,8 @@ public partial class MainWindow : FluentWindow
             await RefreshAllDataAsync(showOverlay: _allStartupItems.Count == 0, minimumOverlayMs: 0);
             _initialLoadCompleted = true;
 
+            _ = Dispatcher.InvokeAsync(() => TrimIdleMemory(compactLoh: true), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+
             _ = Task.Run(() =>
             {
                 try
@@ -433,9 +437,17 @@ public partial class MainWindow : FluentWindow
                 UpdateServiceStatusUI();
 
             if (!_initialLoadCompleted) return;
-            if ((DateTime.UtcNow - _lastRefreshUtc).TotalSeconds >= 5)
+            if ((DateTime.UtcNow - _lastRefreshUtc).TotalSeconds >= 30)
             {
                 await RefreshAllDataAsync(showOverlay: false);
+            }
+        };
+
+        StateChanged += (_, _) =>
+        {
+            if (_isInitialized && !App.IsScreenshotMode && WindowState == WindowState.Minimized)
+            {
+                TrimIdleMemory(compactLoh: true);
             }
         };
 
@@ -1067,25 +1079,30 @@ public partial class MainWindow : FluentWindow
                 {
                     _fileTypeCachedItems.Clear();
                 }
-                if (string.Equals(_currentPageTag, "PageStartupManager", StringComparison.Ordinal))
+                _startupViewDirty = true;
+                _contextMenuViewDirty = true;
+
+                switch (_currentPageTag)
                 {
-                    ApplyStartupFilter();
-                    _ = Dispatcher.InvokeAsync(() =>
-                    {
+                    case "PageStartupManager":
+                        ApplyStartupFilter();
+                        _startupViewDirty = false;
+                        break;
+                    case "PageContextMenu":
                         ApplyClassicMenuFilter();
+                        _contextMenuViewDirty = false;
+                        break;
+                    case "PageAuditCenter":
                         ApplyAuditFilter();
-                        RefreshRules();
+                        break;
+                    case "PageLogs":
                         RefreshLogs();
-                        RefreshGlobalSearchResults();
-                    }, System.Windows.Threading.DispatcherPriority.Background);
+                        RefreshRules();
+                        break;
                 }
-                else
+
+                if (GlobalSearchOverlay?.Visibility == Visibility.Visible)
                 {
-                    ApplyStartupFilter();
-                    ApplyClassicMenuFilter();
-                    ApplyAuditFilter();
-                    RefreshRules();
-                    RefreshLogs();
                     RefreshGlobalSearchResults();
                 }
 
@@ -2049,7 +2066,23 @@ public partial class MainWindow : FluentWindow
 
                 if (!App.IsScreenshotMode)
                 {
-                    if (normalizedTag == "PageLogs")
+                    if (normalizedTag == "PageStartupManager")
+                    {
+                        if (_startupViewDirty)
+                        {
+                            ApplyStartupFilter();
+                            _startupViewDirty = false;
+                        }
+                    }
+                    else if (normalizedTag == "PageContextMenu")
+                    {
+                        if (_contextMenuViewDirty)
+                        {
+                            ApplyClassicMenuFilter();
+                            _contextMenuViewDirty = false;
+                        }
+                    }
+                    else if (normalizedTag == "PageLogs")
                     {
                         RefreshLogs();
                         RefreshRules();
@@ -2915,6 +2948,18 @@ public partial class MainWindow : FluentWindow
         await RefreshAllDataAsync();
     }
 
+    private static void TrimIdleMemory(bool compactLoh)
+    {
+        try { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); } catch { }
+        try
+        {
+            if (compactLoh)
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false, compacting: compactLoh);
+        }
+        catch { }
+    }
+
     private async void CmbStartupItemState_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (sender is not System.Windows.Controls.ComboBox combo ||
@@ -2923,6 +2968,12 @@ public partial class MainWindow : FluentWindow
         {
             return;
         }
+
+        if (!ReferenceEquals(combo.DataContext, item))
+            return;
+
+        if (!combo.IsDropDownOpen && !combo.IsKeyboardFocusWithin)
+            return;
 
         if (option.Action == item.CurrentStateAction)
             return;

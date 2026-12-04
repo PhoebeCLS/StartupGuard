@@ -2459,7 +2459,7 @@ public class Feedback12BatchTests
         Assert.Contains("UsePreviousAppDir=yes", iss);
         Assert.Contains("GetPreviousInstalledVersion", iss);
         Assert.Contains("GetDefaultInstallDir", iss);
-        Assert.Contains("Compression=lzma2/fast", iss);
+        Assert.Contains("Compression=lzma2/ultra64", iss);
         Assert.Contains("CloseApplications=no", iss);
         Assert.Contains("/F /T /IM {#MyTrayExeName} /IM {#MyAppExeName}", iss);
         Assert.Contains("CleanupLegacyUninstallArtifacts", iss);

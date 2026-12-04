@@ -578,7 +578,9 @@
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                               VirtualizingPanel.IsVirtualizing="True"
-                              VirtualizingPanel.VirtualizationMode="Standard"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              VirtualizingPanel.CacheLength="1,1"
+                              VirtualizingPanel.CacheLengthUnit="Page"
                               VirtualizingPanel.ScrollUnit="Pixel"
                               SelectionMode="Single">
                         <ListView.ItemContainerStyle>
@@ -651,11 +653,11 @@
                                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                             <ui:ToggleSwitch IsChecked="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,12,0" Click="TglStartupItem_Click" Tag="{Binding}" Visibility="{Binding IsBinaryStateCategory, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                             <ComboBox Width="106" Margin="0,0,12,0" FontSize="12" Padding="8,4"
+                                                      Tag="{Binding}"
                                                       Visibility="{Binding IsMultiStateCategory, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                       ItemsSource="{Binding AvailableStateOptions}"
                                                       SelectedItem="{Binding SelectedStateOption, Mode=OneWay}"
                                                       DisplayMemberPath="Title"
-                                                      Tag="{Binding}"
                                                       SelectionChanged="CmbStartupItemState_SelectionChanged"/>
                                             <ui:Button Icon="{ui:SymbolIcon Info24}" Appearance="Transparent" ToolTip="查看详情与跳转位置" Click="BtnOpenLocation_Click" Tag="{Binding}" Margin="0,0,4,0" />
                                             <ui:Button Icon="{ui:SymbolIcon Delete24}" Appearance="Transparent" ToolTip="删除此项" Click="BtnDeleteItem_Click" Tag="{Binding}" Visibility="{Binding CanDeleteItem, Converter={StaticResource BooleanToVisibilityConverter}}" />
@@ -736,11 +738,11 @@
                                                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                                                                 <ui:ToggleSwitch IsChecked="{Binding IsEnabled, Mode=TwoWay}" Margin="0,0,10,0" Click="TglStartupItem_Click" Tag="{Binding}" Visibility="{Binding IsBinaryStateCategory, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                                                                 <ComboBox Width="106" Margin="0,0,10,0" FontSize="12" Padding="8,4"
+                                                                                          Tag="{Binding}"
                                                                                           Visibility="{Binding IsMultiStateCategory, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                                                           ItemsSource="{Binding AvailableStateOptions}"
                                                                                           SelectedItem="{Binding SelectedStateOption, Mode=OneWay}"
                                                                                           DisplayMemberPath="Title"
-                                                                                          Tag="{Binding}"
                                                                                           SelectionChanged="CmbStartupItemState_SelectionChanged"/>
                                                                                 <ui:Button Icon="{ui:SymbolIcon Info24}" Appearance="Transparent" ToolTip="查看详情与跳转位置" Click="BtnOpenLocation_Click" Tag="{Binding}" Margin="0,0,4,0" />
                                                                                 <ui:Button Icon="{ui:SymbolIcon Delete24}" Appearance="Transparent" ToolTip="删除此项" Click="BtnDeleteItem_Click" Tag="{Binding}" Visibility="{Binding CanDeleteItem, Converter={StaticResource BooleanToVisibilityConverter}}" />
@@ -907,7 +909,9 @@
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                               VirtualizingPanel.IsVirtualizing="True"
-                              VirtualizingPanel.VirtualizationMode="Standard"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              VirtualizingPanel.CacheLength="1,1"
+                              VirtualizingPanel.CacheLengthUnit="Page"
                               VirtualizingPanel.ScrollUnit="Pixel"
                               SelectionMode="Single">
                         <ListView.ItemContainerStyle>
@@ -1298,7 +1302,9 @@
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
                               ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                               VirtualizingPanel.IsVirtualizing="True"
-                              VirtualizingPanel.VirtualizationMode="Standard"
+                              VirtualizingPanel.VirtualizationMode="Recycling"
+                              VirtualizingPanel.CacheLength="1,1"
+                              VirtualizingPanel.CacheLengthUnit="Page"
                               VirtualizingPanel.ScrollUnit="Pixel"
                               SelectionMode="Single">
                         <ListView.ItemContainerStyle>

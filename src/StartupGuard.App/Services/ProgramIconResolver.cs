@@ -57,11 +57,11 @@ public static class ProgramIconResolver
             var bitmapSource = Imaging.CreateBitmapSourceFromHIcon(
                 icon.Handle,
                 Int32Rect.Empty,
-                BitmapSizeOptions.FromEmptyOptions());
+                BitmapSizeOptions.FromWidthAndHeight(48, 48));
 
             bitmapSource.Freeze(); // 冻结以确保支持跨线程与虚拟化渲染
 
-            if (_iconCache.Count >= 512)
+            if (_iconCache.Count >= 256)
                 _iconCache.Clear();
 
             _iconCache[cleanPath] = bitmapSource;

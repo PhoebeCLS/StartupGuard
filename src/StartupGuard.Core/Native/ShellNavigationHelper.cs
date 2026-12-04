@@ -90,7 +90,7 @@ public static unsafe partial class ShellNavigationHelper
                 {
                     try
                     {
-                        if (!drive.IsReady || drive.DriveType != DriveType.Fixed)
+                        if (drive.DriveType != DriveType.Fixed || !drive.IsReady)
                             continue;
                         string driveRoot = drive.Name.TrimEnd('\\', '/');
                         string probe = driveRoot + suffix;
@@ -107,7 +107,7 @@ public static unsafe partial class ShellNavigationHelper
                     {
                         try
                         {
-                            if (!drive.IsReady || drive.DriveType != DriveType.Fixed)
+                            if (drive.DriveType != DriveType.Fixed || !drive.IsReady)
                                 continue;
                             string driveRoot = drive.Name.TrimEnd('\\', '/');
                             if (Directory.Exists(driveRoot + parentRel))

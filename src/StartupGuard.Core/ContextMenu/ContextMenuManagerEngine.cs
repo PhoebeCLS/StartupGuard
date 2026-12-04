@@ -11,7 +11,6 @@ using StartupGuard.Core.Models;
 using StartupGuard.Core.Native;
 using StartupGuard.Core.Scoring;
 using StartupGuard.Core.Storage;
-using Windows.Management.Deployment;
 
 namespace StartupGuard.Core.ContextMenu;
 
@@ -1135,8 +1134,186 @@ public sealed unsafe partial class ContextMenuManagerEngine
         return false;
     }
 
+    private sealed record InstalledAppxPackageInfo(
+        string PackageFullName,
+        string PackageName,
+        string InstallPath,
+        string ManifestPath,
+        string DisplayName,
+        string PublisherDisplayName);
+
+    private static string ExtractPackageNameFromFullName(string packageFullName)
+    {
+        if (string.IsNullOrWhiteSpace(packageFullName))
+            return string.Empty;
+        int sep = packageFullName.IndexOf('_');
+        return sep > 0 ? packageFullName[..sep] : packageFullName;
+    }
+
+    public static string ResolveAppxPriDisplayName(string packageFullName, string packageName, string? rawDisplayName)
+    {
+        if (string.IsNullOrWhiteSpace(rawDisplayName))
+            return string.Empty;
+
+        string trimmed = rawDisplayName.Trim();
+        if (!trimmed.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase))
+            return trimmed;
+
+        if (OperatingSystem.IsWindows() && !string.IsNullOrWhiteSpace(packageFullName) && !string.IsNullOrWhiteSpace(packageName))
+        {
+            string tail = trimmed["ms-resource:".Length..].TrimStart('/');
+            if (!string.IsNullOrEmpty(tail))
+            {
+                string[] candidates = tail.Contains('/')
+                    ? [$@"@{{{packageFullName}?ms-resource://{packageName}/{tail}}}", $@"@{{{packageFullName}?ms-resource://{tail}}}"]
+                    : [$@"@{{{packageFullName}?ms-resource://{packageName}/Resources/{tail}}}", $@"@{{{packageFullName}?ms-resource://{packageName}/{tail}}}"];
+
+                try
+                {
+                    char* outBuf = stackalloc char[1024];
+                    foreach (string expr in candidates)
+                    {
+                        if (SHLoadIndirectStringNative(expr, outBuf, 1024, 0) == 0)
+                        {
+                            string resolved = new string(outBuf).Trim();
+                            if (!string.IsNullOrEmpty(resolved))
+                                return resolved;
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static string ResolveInstallPathFromManifestPath(string manifestPath)
+    {
+        if (string.IsNullOrWhiteSpace(manifestPath))
+            return string.Empty;
+
+        string? dir = Path.GetDirectoryName(manifestPath);
+        if (string.IsNullOrEmpty(dir))
+            return string.Empty;
+
+        if (string.Equals(Path.GetFileName(dir), "AppxMetadata", StringComparison.OrdinalIgnoreCase))
+            return Directory.GetParent(dir)?.FullName ?? dir;
+
+        return dir;
+    }
+
+    private static List<InstalledAppxPackageInfo> EnumerateInstalledAppxPackages(string? activeUserSid)
+    {
+        var results = new List<InstalledAppxPackageInfo>();
+        if (!OperatingSystem.IsWindows())
+            return results;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void CollectRepositoryPackages(RegistryKey baseKey, string subKeyPath)
+        {
+            try
+            {
+                using var repoKey = baseKey.OpenSubKey(subKeyPath, writable: false);
+                if (repoKey is null) return;
+
+                foreach (string packageFullName in repoKey.GetSubKeyNames())
+                {
+                    if (string.IsNullOrWhiteSpace(packageFullName) || !seen.Add(packageFullName))
+                        continue;
+
+                    try
+                    {
+                        using var pkgKey = repoKey.OpenSubKey(packageFullName, writable: false);
+                        if (pkgKey is null) continue;
+
+                        string? installPath = pkgKey.GetValue("PackageRootFolder") as string;
+                        if (string.IsNullOrWhiteSpace(installPath))
+                            continue;
+
+                        string manifestPath = Path.Combine(installPath, "AppxManifest.xml");
+                        if (!File.Exists(manifestPath))
+                        {
+                            string bundleManifest = Path.Combine(installPath, "AppxMetadata", "AppxBundleManifest.xml");
+                            if (!File.Exists(bundleManifest))
+                                continue;
+                            manifestPath = bundleManifest;
+                        }
+
+                        string displayName = pkgKey.GetValue("DisplayName") as string ?? string.Empty;
+                        results.Add(new InstalledAppxPackageInfo(
+                            packageFullName,
+                            ExtractPackageNameFromFullName(packageFullName),
+                            installPath,
+                            manifestPath,
+                            displayName,
+                            string.Empty));
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        const string repoRelPath = @"Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+        if (!string.IsNullOrWhiteSpace(activeUserSid))
+        {
+            using var hku64 = RegistryKey.OpenBaseKey(RegistryHive.Users, RegistryView.Registry64);
+            CollectRepositoryPackages(hku64, $@"{activeUserSid.Trim()}_Classes\{repoRelPath}");
+            CollectRepositoryPackages(hku64, $@"{activeUserSid.Trim()}\Software\Classes\{repoRelPath}");
+        }
+
+        using (var hkcu64 = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
+        {
+            CollectRepositoryPackages(hkcu64, $@"Software\Classes\{repoRelPath}");
+        }
+
+        using (var hklm64 = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        {
+            CollectRepositoryPackages(hklm64, $@"SOFTWARE\Classes\{repoRelPath}");
+
+            try
+            {
+                using var allAppsKey = hklm64.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Applications", writable: false);
+                if (allAppsKey is not null)
+                {
+                    foreach (string packageFullName in allAppsKey.GetSubKeyNames())
+                    {
+                        if (string.IsNullOrWhiteSpace(packageFullName) || !seen.Add(packageFullName))
+                            continue;
+
+                        try
+                        {
+                            using var appKey = allAppsKey.OpenSubKey(packageFullName, writable: false);
+                            string? manifestPath = appKey?.GetValue("Path") as string;
+                            if (string.IsNullOrWhiteSpace(manifestPath) || !File.Exists(manifestPath))
+                                continue;
+
+                            string installPath = ResolveInstallPathFromManifestPath(manifestPath);
+                            if (string.IsNullOrWhiteSpace(installPath))
+                                continue;
+
+                            results.Add(new InstalledAppxPackageInfo(
+                                packageFullName,
+                                ExtractPackageNameFromFullName(packageFullName),
+                                installPath,
+                                manifestPath,
+                                string.Empty,
+                                string.Empty));
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        return results;
+    }
+
     /// <summary>
-    /// 扫描 Windows 11 PackagedCom 现代右键菜单扩展 (仅解析 AppxManifest 中实际声明了 windows.fileExplorerContextMenus 的扩展，并按 CLSID 去重)
+    /// 扫描 Windows 11 PackagedCom 现代右键菜单扩展 (仅解析 AppxManifest 中实际声明了 windows.fileExplorerContextMenus 的扩展，并按 CLSID 去重，基于原生注册表与 PRI 解析，零 WinRT 运行时依赖)
     /// </summary>
     public List<ContextMenuItemEntry> ScanWindows11ModernMenus(string? activeUserSid)
     {
@@ -1150,48 +1327,15 @@ public sealed unsafe partial class ContextMenuManagerEngine
 
         try
         {
-            var pm = new PackageManager();
-            IEnumerable<Windows.ApplicationModel.Package>? packages = null;
-            if (!string.IsNullOrWhiteSpace(activeUserSid))
+            foreach (var package in EnumerateInstalledAppxPackages(activeUserSid))
             {
-                try { packages = pm.FindPackagesForUser(activeUserSid); }
-                catch { packages = null; }
-            }
-            packages ??= pm.FindPackagesForUser(string.Empty);
+                string packageFullName = package.PackageFullName;
+                string packageName = package.PackageName;
+                string installPath = package.InstallPath;
+                string manifestPath = package.ManifestPath;
 
-            foreach (var package in packages)
-            {
-                string packageFullName;
-                string packageName;
-                string packageDisplayName = string.Empty;
-                string publisherDisplayName = string.Empty;
-                string installPath;
-                try
-                {
-                    packageFullName = package.Id.FullName;
-                    packageName = package.Id.Name;
-                    installPath = package.InstalledLocation.Path;
-                }
-                catch
-                {
+                if (!seenPackages.Add(packageFullName))
                     continue;
-                }
-
-                if (string.IsNullOrWhiteSpace(packageFullName) ||
-                    string.IsNullOrWhiteSpace(installPath) ||
-                    !seenPackages.Add(packageFullName))
-                {
-                    continue;
-                }
-
-                string manifestPath = Path.Combine(installPath, "AppxManifest.xml");
-                if (!File.Exists(manifestPath))
-                {
-                    string bundleManifest = Path.Combine(installPath, "AppxMetadata", "AppxBundleManifest.xml");
-                    if (!File.Exists(bundleManifest))
-                        continue;
-                    manifestPath = bundleManifest;
-                }
 
                 DateTime manifestWriteUtc;
                 try
@@ -1227,8 +1371,8 @@ public sealed unsafe partial class ContextMenuManagerEngine
                         continue;
                     }
 
-                    try { packageDisplayName = package.DisplayName ?? string.Empty; } catch { }
-                    try { publisherDisplayName = package.PublisherDisplayName ?? string.Empty; } catch { }
+                    string packageDisplayName = ResolveAppxPriDisplayName(packageFullName, packageName, package.DisplayName);
+                    string publisherDisplayName = ResolveAppxPriDisplayName(packageFullName, packageName, package.PublisherDisplayName);
 
                     var parsed = ParseAppxManifestModernMenus(
                         manifestXml,
@@ -1293,7 +1437,7 @@ public sealed unsafe partial class ContextMenuManagerEngine
         }
         catch (Exception ex)
         {
-            SharedStorageHelper.LogDiagnostic("ContextMenuEngine", $"ScanWindows11ModernMenus PackageManager error: {ex.Message}");
+            SharedStorageHelper.LogDiagnostic("ContextMenuEngine", $"ScanWindows11ModernMenus registry error: {ex.Message}");
         }
 
         return results;
@@ -1338,6 +1482,23 @@ public sealed unsafe partial class ContextMenuManagerEngine
                 el.Parent?.Name.LocalName == "Properties" &&
                 IsAppxManifestNamespace(el.Name.NamespaceName))
             ?.Value?.Trim();
+
+        string? manifestPublisherDisplayName = root
+            .Descendants()
+            .FirstOrDefault(static el =>
+                el.Name.LocalName == "PublisherDisplayName" &&
+                el.Parent?.Name.LocalName == "Properties" &&
+                IsAppxManifestNamespace(el.Name.NamespaceName))
+            ?.Value?.Trim();
+
+        string resolvedManifestDisplayName = string.IsNullOrWhiteSpace(packageDisplayName) && !string.IsNullOrWhiteSpace(manifestPropertiesDisplayName)
+            ? ResolveAppxPriDisplayName(packageFullName, packageName, manifestPropertiesDisplayName)
+            : packageDisplayName;
+        if (!string.IsNullOrWhiteSpace(resolvedManifestDisplayName))
+            packageDisplayName = resolvedManifestDisplayName;
+
+        if (string.IsNullOrWhiteSpace(publisherDisplayName) && !string.IsNullOrWhiteSpace(manifestPublisherDisplayName))
+            publisherDisplayName = ResolveAppxPriDisplayName(packageFullName, packageName, manifestPublisherDisplayName);
 
         // 1. 解析 windows.fileExplorerContextMenus 声明的真实右键菜单 Verb CLSID（按 CLSID 去重并保留顺序）
         var verbOrder = new List<(string Clsid, string VerbId)>();
@@ -1701,27 +1862,27 @@ public sealed unsafe partial class ContextMenuManagerEngine
 
             if (!string.IsNullOrWhiteSpace(pkgId))
             {
-                try
-                {
-                    var pm = new PackageManager();
-                    Windows.ApplicationModel.Package? pkg = null;
-                    if (!string.IsNullOrWhiteSpace(activeUserSid))
-                    {
-                        try { pkg = pm.FindPackageForUser(activeUserSid, pkgId); } catch { }
-                    }
-                    pkg ??= pm.FindPackageForUser(string.Empty, pkgId);
-                    if (pkg is not null)
-                    {
-                        string disp = SanitizeAppxDisplayLabel(pkg.DisplayName);
-                        if (!string.IsNullOrWhiteSpace(disp))
-                            return disp;
-                        if (!string.IsNullOrWhiteSpace(pkg.Id?.Name))
-                            return pkg.Id.Name;
-                    }
-                }
-                catch { }
+                string pkgName = ExtractPackageNameFromFullName(pkgId);
+                string rawDisp = string.Empty;
+                const string pkgRepoSub = @"Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
 
-                return ExtractFriendlyPackageName(pkgId);
+                if (!string.IsNullOrWhiteSpace(activeUserSid))
+                {
+                    rawDisp = ReadRegistryStringValue(PrivilegedRollbackEngine.HKEY_USERS, $@"{activeUserSid.Trim()}_Classes\{pkgRepoSub}\{pkgId}", "DisplayName");
+                    if (string.IsNullOrWhiteSpace(rawDisp))
+                        rawDisp = ReadRegistryStringValue(PrivilegedRollbackEngine.HKEY_USERS, $@"{activeUserSid.Trim()}\Software\Classes\{pkgRepoSub}\{pkgId}", "DisplayName");
+                }
+                if (string.IsNullOrWhiteSpace(rawDisp))
+                    rawDisp = ReadRegistryStringValue(PrivilegedRollbackEngine.HKEY_CURRENT_USER, $@"Software\Classes\{pkgRepoSub}\{pkgId}", "DisplayName");
+                if (string.IsNullOrWhiteSpace(rawDisp))
+                    rawDisp = ReadRegistryStringValue(PrivilegedRollbackEngine.HKEY_LOCAL_MACHINE, $@"SOFTWARE\Classes\{pkgRepoSub}\{pkgId}", "DisplayName");
+
+                string resolvedDisp = SanitizeAppxDisplayLabel(ResolveAppxPriDisplayName(pkgId, pkgName, rawDisp));
+                if (!string.IsNullOrWhiteSpace(resolvedDisp))
+                    return resolvedDisp;
+
+                string friendly = ExtractFriendlyPackageName(pkgId);
+                return !string.IsNullOrWhiteSpace(friendly) ? friendly : pkgName;
             }
         }
         catch { }

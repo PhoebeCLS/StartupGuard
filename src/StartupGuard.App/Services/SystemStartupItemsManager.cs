@@ -32,7 +32,27 @@ public sealed class SystemStartupItemsManager
         public string StatusSummary { get; set; } = string.Empty;
         public string RawState { get; set; } = string.Empty;
         public bool IsMicrosoftOrSystemBuiltIn { get; set; }
-        public System.Windows.Media.ImageSource? RealIconSource { get; set; }
+        private System.Windows.Media.ImageSource? _realIconSource;
+        private bool _iconResolved;
+
+        public System.Windows.Media.ImageSource? RealIconSource
+        {
+            get
+            {
+                if (!_iconResolved)
+                {
+                    _iconResolved = true;
+                    _realIconSource = ProgramIconResolver.ResolveIcon(CommandOrPath, Category);
+                }
+                return _realIconSource;
+            }
+            set
+            {
+                _realIconSource = value;
+                _iconResolved = true;
+            }
+        }
+
         public bool HasRealIcon => RealIconSource != null;
         public string Clsid { get; set; } = string.Empty;
         public string MenuIdKey { get; set; } = string.Empty;
@@ -279,14 +299,6 @@ public sealed class SystemStartupItemsManager
             result.AddRange(r4);
             result.AddRange(r5);
             result.AddRange(r6);
-
-            Parallel.ForEach(
-                result,
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) },
-                item =>
-                {
-                    item.RealIconSource = ProgramIconResolver.ResolveIcon(item.CommandOrPath, item.Category);
-                });
         }
         catch (Exception ex)
         {
@@ -756,7 +768,6 @@ public sealed class SystemStartupItemsManager
                     Clsid = menu.Clsid,
                     MenuIdKey = menu.IdKey,
                     ScopeScene = menu.ScopeScene,
-                    RealIconSource = ProgramIconResolver.ResolveIcon(menu.TargetBinaryOrCommand, menu.MenuCategory),
                     IsMicrosoftOrSystemBuiltIn = DetectIsMicrosoftOrSystem(publisher, cleanTitle, menu.TargetBinaryOrCommand, menu.MenuCategory, menu.RegistryPath)
                 });
             }
@@ -794,7 +805,6 @@ public sealed class SystemStartupItemsManager
                     Clsid = menu.Clsid,
                     MenuIdKey = menu.IdKey,
                     ScopeScene = menu.ScopeScene,
-                    RealIconSource = ProgramIconResolver.ResolveIcon(menu.TargetBinaryOrCommand, menu.MenuCategory),
                     IsMicrosoftOrSystemBuiltIn = DetectIsMicrosoftOrSystem(publisher, cleanTitle, menu.TargetBinaryOrCommand, menu.MenuCategory, menu.RegistryPath)
                 });
             }
@@ -882,7 +892,6 @@ public sealed class SystemStartupItemsManager
                     Clsid = entry.Clsid,
                     MenuIdKey = entry.IdKey,
                     ScopeScene = "Scene_GuidBlocked",
-                    RealIconSource = ProgramIconResolver.ResolveIcon(entry.TargetBinaryOrCommand, entry.MenuCategory),
                     IsMicrosoftOrSystemBuiltIn = false
                 });
             }
@@ -1335,8 +1344,11 @@ public sealed class SystemStartupItemsManager
 
             try
             {
-                // 1. 优先提取 Authenticode 数字签名 (WinVerifyTrust / Crypt32 / PE Security Directory)
-                var (hasSig, signerSubject, _) = NativeSecurityExtractor.ExtractAuthenticodeDetails(cleanPath);
+                if (_publisherCache.Count >= 2048)
+                    _publisherCache.Clear();
+
+                // UI 列表扫描使用轻量证书提取，避免对上千系统文件执行全盘哈希校验造成磁盘与内存峰值
+                var (hasSig, signerSubject, _) = NativeSecurityExtractor.ExtractAuthenticodeSignerFast(cleanPath);
                 if (!string.IsNullOrWhiteSpace(signerSubject))
                 {
                     string friendlySubject = signerSubject;

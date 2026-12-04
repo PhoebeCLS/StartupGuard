@@ -397,7 +397,31 @@ public static unsafe partial class NativeSecurityExtractor
     }
 
     /// <summary>
-    /// 纯 C# 解析 PE Security Directory (IMAGE_DIRECTORY_ENTRY_SECURITY, index 4) 中的 WIN_CERTIFICATE / PKCS#7 / X.509 证书
+    /// 轻量提取目标 PE 文件的 Authenticode 数字签名者名称与根证书指纹（仅读取证书结构，不执行全文件哈希校验，专供列表展示低磁盘/CPU 扫描）
+    /// </summary>
+    public static (bool HasSignature, string SignerSubject, string RootCertThumbprint)
+        ExtractAuthenticodeSignerFast(string filePath)
+    {
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+            return (false, string.Empty, string.Empty);
+
+        if (OperatingSystem.IsWindows() &&
+            TryExtractAuthenticodeViaCrypt32(filePath, out string cryptSubject, out string cryptRootThumb))
+        {
+            return (!string.IsNullOrEmpty(cryptSubject), cryptSubject, cryptRootThumb);
+        }
+
+        if (TryExtractPeSecurityDirectoryCert(filePath, out bool embeddedValid, out string subject, out string rootThumbprint))
+        {
+            return (embeddedValid || !string.IsNullOrEmpty(subject), subject, rootThumbprint);
+        }
+
+        return (false, string.Empty, string.Empty);
+    }
+
+    /// <summary>
+    /// 纯 C# 流式解析 PE Security Directory (IMAGE_DIRECTORY_ENTRY_SECURITY, index 4) 中的 WIN_CERTIFICATE / PKCS#7 / X.509 证书
+    /// 仅读取 <=8 KB PE 头部与实际证书块，避免将整文件读入 LOH 造成磁盘与内存风暴。
     /// </summary>
     private static bool TryExtractPeSecurityDirectoryCert(
         string filePath,
@@ -411,36 +435,63 @@ public static unsafe partial class NativeSecurityExtractor
 
         try
         {
-            byte[] fileBytes = File.ReadAllBytes(filePath);
-            ReadOnlySpan<byte> span = fileBytes;
-            if (!TryParsePeHeaders(span, out _, out int dataDirOffset, out int numDataDirs, out int sectionTableOffset, out int numSections))
+            using var fs = new FileStream(
+                filePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 4096);
+
+            long fileLength = fs.Length;
+            if (fileLength < 64)
                 return false;
 
-            if (numDataDirs <= 4 || dataDirOffset + 5 * 8 > span.Length)
+            int headerLen = (int)Math.Min(fileLength, 8192L);
+            byte[] headerBuf = new byte[headerLen];
+            int headerRead = fs.ReadAtLeast(headerBuf, headerLen, throwOnEndOfStream: false);
+            if (headerRead < 64)
                 return false;
 
-            uint secOffset = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(dataDirOffset + 4 * 8, 4));
-            uint secSize = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(dataDirOffset + 4 * 8 + 4, 4));
+            ReadOnlySpan<byte> headerSpan = headerBuf.AsSpan(0, headerRead);
+            if (!TryParsePeHeaders(headerSpan, out _, out int dataDirOffset, out int numDataDirs, out int sectionTableOffset, out int numSections))
+                return false;
+
+            if (numDataDirs <= 4 || dataDirOffset + 5 * 8 > headerSpan.Length)
+                return false;
+
+            uint secOffset = BinaryPrimitives.ReadUInt32LittleEndian(headerSpan.Slice(dataDirOffset + 4 * 8, 4));
+            uint secSize = BinaryPrimitives.ReadUInt32LittleEndian(headerSpan.Slice(dataDirOffset + 4 * 8 + 4, 4));
             if (secOffset == 0 || secSize < 8)
                 return false;
 
-            int actualSecOffset = (int)secOffset;
-            if (actualSecOffset < 0 || actualSecOffset + 8 > span.Length)
+            long actualSecOffset = secOffset;
+            if (actualSecOffset < 0 || actualSecOffset + 8 > fileLength)
             {
-                int mapped = RvaToFileOffset(span, secOffset, sectionTableOffset, numSections);
-                if (mapped <= 0 || mapped + 8 > span.Length)
+                long mapped = MapRvaToFileOffsetForStream(headerSpan, secOffset, sectionTableOffset, numSections, fileLength);
+                if (mapped <= 0 || mapped + 8 > fileLength)
                     return false;
                 actualSecOffset = mapped;
             }
 
-            int maxAvailable = span.Length - actualSecOffset;
-            uint dwLength = BinaryPrimitives.ReadUInt32LittleEndian(span.Slice(actualSecOffset, 4));
-            ushort wCertType = BinaryPrimitives.ReadUInt16LittleEndian(span.Slice(actualSecOffset + 6, 2));
-            int blobLen = (int)Math.Min(Math.Max(dwLength, secSize), (uint)maxAvailable);
-            if (blobLen <= 8)
+            fs.Seek(actualSecOffset, SeekOrigin.Begin);
+            Span<byte> certHeader = stackalloc byte[8];
+            if (fs.ReadAtLeast(certHeader, 8, throwOnEndOfStream: false) < 8)
                 return false;
 
-            ReadOnlySpan<byte> certBlob = span.Slice(actualSecOffset + 8, blobLen - 8);
+            uint dwLength = BinaryPrimitives.ReadUInt32LittleEndian(certHeader);
+            ushort wCertType = BinaryPrimitives.ReadUInt16LittleEndian(certHeader.Slice(6, 2));
+            long maxAvailable = fileLength - actualSecOffset;
+            long requestedLen = Math.Min(Math.Max((long)dwLength, (long)secSize), maxAvailable);
+            if (requestedLen <= 8 || requestedLen > 4 * 1024 * 1024)
+                return false;
+
+            int certPayloadLen = (int)(requestedLen - 8);
+            byte[] certPayload = new byte[certPayloadLen];
+            int certRead = fs.ReadAtLeast(certPayload, certPayloadLen, throwOnEndOfStream: false);
+            if (certRead <= 0)
+                return false;
+
+            ReadOnlySpan<byte> certBlob = certPayload.AsSpan(0, certRead);
 
             // 1. 尝试提取嵌入的 DER X.509 证书集合 (覆盖直接 X.509 证书与 PKCS#7 SignedData 内嵌证书链)
             var certs = ExtractEmbeddedX509Certificates(certBlob);
@@ -496,6 +547,39 @@ public static unsafe partial class NativeSecurityExtractor
         {
             return false;
         }
+    }
+
+    private static long MapRvaToFileOffsetForStream(
+        ReadOnlySpan<byte> headerSpan,
+        uint rva,
+        int sectionTableOffset,
+        int numSections,
+        long fileLength)
+    {
+        if (rva == 0)
+            return -1;
+
+        for (int i = 0; i < numSections; i++)
+        {
+            int secOffset = sectionTableOffset + i * 40;
+            if (secOffset + 40 > headerSpan.Length)
+                break;
+
+            uint virtualSize = BinaryPrimitives.ReadUInt32LittleEndian(headerSpan.Slice(secOffset + 8, 4));
+            uint virtualAddress = BinaryPrimitives.ReadUInt32LittleEndian(headerSpan.Slice(secOffset + 12, 4));
+            uint sizeOfRawData = BinaryPrimitives.ReadUInt32LittleEndian(headerSpan.Slice(secOffset + 16, 4));
+            uint pointerToRawData = BinaryPrimitives.ReadUInt32LittleEndian(headerSpan.Slice(secOffset + 20, 4));
+
+            uint spanSize = Math.Max(virtualSize, sizeOfRawData);
+            if (rva >= virtualAddress && rva < virtualAddress + spanSize)
+            {
+                long fileOffset = (long)pointerToRawData + (rva - virtualAddress);
+                if (fileOffset >= 0 && fileOffset < fileLength)
+                    return fileOffset;
+            }
+        }
+
+        return rva < fileLength ? rva : -1;
     }
 
     private static List<X509Certificate2> ExtractEmbeddedX509Certificates(ReadOnlySpan<byte> blob)

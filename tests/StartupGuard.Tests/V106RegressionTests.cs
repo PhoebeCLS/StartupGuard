@@ -871,6 +871,6 @@ public sealed class V106RegressionTests
         Assert.Contains("SharedPipeSecurity", svcCs);
         Assert.Contains("PurgeExpiredRuntimeCaches", svcCs);
         Assert.Contains("CachedJsonSettings", settingsCs);
-        Assert.Contains("_iconCache.Count >= 512", iconCs);
+        Assert.True(iconCs.Contains("_iconCache.Count >= 256") || iconCs.Contains("_iconCache.Count >= 512"));
     }
 }

@@ -104,12 +104,19 @@ foreach ($rawArch in $Archs) {
         New-Item -ItemType Directory -Path $portableStage -Force | Out-Null
         try {
             Copy-Item (Join-Path $publishDir "*") $portableStage -Recurse -Force
-            Get-ChildItem $portableStage -Filter "*.pdb" -Recurse -File | Remove-Item -Force -ErrorAction SilentlyContinue
+            Get-ChildItem $portableStage -Recurse -File |
+                Where-Object { $_.Extension -in @(".pdb", ".xml") } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
             foreach ($doc in @("README.md", "LICENSE", "THIRD-PARTY-NOTICES.md")) {
                 $docPath = Join-Path $repoRoot $doc
                 if (Test-Path $docPath) { Copy-Item $docPath $portableStage -Force }
             }
-            Compress-Archive -Path (Join-Path $portableStage "*") -DestinationPath $portableZip -Force
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::CreateFromDirectory(
+                $portableStage,
+                $portableZip,
+                [System.IO.Compression.CompressionLevel]::SmallestSize,
+                $false)
             Write-Host "Built Portable ZIP: $portableZip"
         }
         finally {
